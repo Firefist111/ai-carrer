@@ -1,10 +1,14 @@
 const Groq = require('groq-sdk');
 
+// Initialize the Groq client with our API key
+// Groq is the platform that HOSTS the AI model (Llama 3.3 70B)
+// Think of it like: Groq = the server, Llama 3.3 = the brain on that server
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
 
-/**
- * Quick retry — try once more after a short wait, then use fallback
- */
+// ─── Retry Helper ────────────────────────────────────────────
+// Sometimes the AI API returns "429 Too Many Requests" (rate limited).
+// This function retries the API call once after waiting 3 seconds.
+// If it still fails, it throws the error so the caller can handle it.
 const withRetry = async (fn, maxRetries = 2) => {
     for (let i = 0; i < maxRetries; i++) {
         try {
@@ -25,9 +29,10 @@ const withRetry = async (fn, maxRetries = 2) => {
     }
 };
 
-/**
- * Fallback questions when AI is unavailable — varied per question number
- */
+// ─── Fallback Questions ──────────────────────────────────────
+// If the AI API is down or rate-limited, we use these pre-written
+// questions so the interview can still continue without dead silence.
+// Each index matches a question number (0 = greeting, 1 = second question, etc.)
 const getFallbackQuestion = (role, questionNum, lastAnswer) => {
     const fallbacks = [
         `Hello! I'm ARIA, your AI interviewer for the ${role} position. Thanks for being here today! Could you start by telling me about yourself and what drew you to ${role}?`,
@@ -45,17 +50,36 @@ const getFallbackQuestion = (role, questionNum, lastAnswer) => {
     return fallbacks[idx];
 };
 
-/**
- * Generate next interview question/response based on conversation history
- */
+// ─── Generate Next Interview Question ────────────────────────
+// This is the MAIN function called during an interview.
+// It takes the job role and the full conversation transcript,
+// builds a detailed prompt, and sends it to the AI model.
+// The AI reads the conversation and generates the next question.
+//
+// Called from server.js in two places:
+// 1. 'request-greeting' event → with empty transcript (first question)
+// 2. 'user-message' event → with full transcript (follow-up questions)
 const generateResponse = async (role, transcript) => {
+    // Convert transcript array into a readable string
+    // Example: "Interviewer: Hello!\nCandidate: Hi, I'm Aniket..."
     const history = transcript
         .map((m) => `${m.speaker === 'ai' ? 'Interviewer' : 'Candidate'}: ${m.text}`)
         .join('\n');
 
+    // Count how many times the AI has spoken → determines question number
     const questionNum = transcript.filter((m) => m.speaker === 'ai').length;
+
+    // Find the last thing the user said (used for fallback only)
     const lastUserMsg = [...transcript].reverse().find((m) => m.speaker === 'user');
 
+    // ─── Build the prompt ────────────────────────────────────
+    // This is the complete instruction we send to the AI.
+    // It includes:
+    // 1. WHO the AI is (ARIA, a senior interviewer)
+    // 2. The FULL conversation history (so AI has context)
+    // 3. What QUESTION NUMBER we're on (so AI follows the structure)
+    // 4. The INTERVIEW STRUCTURE (greeting → experience → technical → etc.)
+    // 5. STRICT RULES (one question at a time, no repeats, keep it short)
     const prompt = `You are ARIA, a senior technical interviewer at a top tech company. You are conducting a structured job interview for the role: "${role}".
 
 INTERVIEW TRANSCRIPT SO FAR:
@@ -83,29 +107,37 @@ STRICT RULES:
 Respond with ONLY your next statement/question. No labels, no "Question X:", no quotes.`;
 
     try {
+        // Send the prompt to Groq's Llama 3.3 70B model
         const result = await withRetry(() =>
             groq.chat.completions.create({
                 messages: [{ role: 'user', content: prompt }],
-                model: 'llama-3.3-70b-versatile',
-                temperature: 0.7,
-                max_tokens: 300,
+                model: 'llama-3.3-70b-versatile',  // the AI model
+                temperature: 0.7,   // 0 = predictable, 1 = creative, 0.7 = balanced
+                max_tokens: 300,    // limit response length (~200 words max)
             })
         );
+
+        // Extract the AI's text response, or use fallback if empty
         return result.choices[0]?.message?.content?.trim() || getFallbackQuestion(role, questionNum, lastUserMsg?.text);
     } catch (error) {
         console.error('Groq generateResponse error:', error.message);
+        // If AI fails completely, return a pre-written question so interview continues
         return getFallbackQuestion(role, questionNum, lastUserMsg?.text);
     }
 };
 
-/**
- * Generate final interview score and detailed feedback
- */
+// ─── Generate Final Interview Feedback ───────────────────────
+// Called ONCE when the user clicks "End Call".
+// Sends the ENTIRE conversation transcript to the AI and asks for
+// a structured evaluation: score (0-100), strengths, improvements, and feedback.
+// The AI returns valid JSON which we parse and save to MongoDB.
 const generateFeedback = async (role, transcript) => {
+    // Convert transcript to readable string
     const history = transcript
         .map((m) => `${m.speaker === 'ai' ? 'Interviewer' : 'Candidate'}: ${m.text}`)
         .join('\n');
 
+    // Prompt asks AI to return a structured JSON evaluation
     const prompt = `You evaluated a job interview for the role of "${role}". Here is the full transcript:
 
 ${history}
@@ -124,15 +156,20 @@ Provide a structured evaluation in this EXACT JSON format (no markdown, pure JSO
             groq.chat.completions.create({
                 messages: [{ role: 'user', content: prompt }],
                 model: 'llama-3.3-70b-versatile',
-                temperature: 0.5,
-                max_tokens: 800,
+                temperature: 0.5,   // lower temperature = more consistent/reliable evaluation
+                max_tokens: 800,    // feedback needs more space than a question
             })
         );
+
+        // Extract the text and clean up any markdown formatting
         const text = result.choices[0]?.message?.content?.trim();
         const clean = text.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+
+        // Parse the JSON string into a JavaScript object
         return JSON.parse(clean);
     } catch (error) {
         console.error('Groq generateFeedback error:', error.message);
+        // Fallback evaluation if AI fails
         return {
             score: 70,
             summary: 'Interview completed successfully.',

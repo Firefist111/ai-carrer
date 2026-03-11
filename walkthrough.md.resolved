@@ -1,0 +1,233 @@
+# ARIA — AI Interviewer: Full Project Walkthrough
+
+## What is this project?
+
+**ARIA** is a full-stack **AI-powered mock interview platform**. A user signs up, picks a job role (e.g. "Frontend Developer"), and enters a Zoom-like interview room where an AI interviewer named ARIA asks role-specific questions via **voice**. The user answers using their microphone, and the conversation flows in real-time over **WebSockets**. When the interview ends, the AI generates a score, feedback, strengths, and areas for improvement.
+
+---
+
+## Architecture Overview
+
+```mermaid
+graph LR
+    subgraph Frontend["Frontend (React + Vite)"]
+        A[LandingPage] --> B[LoginPage]
+        B --> C[DashboardPage]
+        C -->|POST /api/interviews/start| D[InterviewRoom]
+    end
+
+    subgraph Backend["Backend (Express + Node.js)"]
+        E[REST API] --> F[MongoDB]
+        G[Socket.IO Server] --> H[Groq AI — Llama 3.3]
+        G --> F
+    end
+
+    D <-->|WebSocket| G
+    B -->|POST /api/auth/login| E
+    C -->|GET /api/interviews| E
+```
+
+| Layer | Tech Stack |
+|-------|-----------|
+| Frontend | React 18, Vite, Redux Toolkit, React Router, Socket.IO Client, Web Speech API |
+| Backend | Node.js, Express, Socket.IO, Mongoose (MongoDB), JWT (jsonwebtoken + bcryptjs) |
+| AI | Groq SDK → **Llama 3.3 70B** model |
+| Database | MongoDB (Atlas or local) |
+
+---
+
+## File Structure
+
+```
+AI-Interviewer/
+├── backend/
+│   ├── server.js                  # Express + Socket.IO entry point
+│   ├── models/
+│   │   ├── User.js                # User schema (name, email, hashed password)
+│   │   └── Interview.js           # Interview schema (transcript, score, feedback)
+│   ├── controllers/
+│   │   ├── authController.js      # register, login, getMe
+│   │   └── interviewController.js # start, end, list, get interviews
+│   ├── routes/
+│   │   ├── authRoutes.js          # /api/auth/*
+│   │   └── interviewRoutes.js     # /api/interviews/*
+│   ├── middleware/
+│   │   └── authMiddleware.js      # JWT token verification
+│   └── services/
+│       └── aiService.js           # Groq API: generateResponse + generateFeedback
+│
+└── frontend/src/
+    ├── main.jsx                   # React + Redux Provider entry
+    ├── App.jsx                    # Router + ProtectedRoute
+    ├── pages/
+    │   ├── LandingPage.jsx        # Marketing / hero page
+    │   ├── LoginPage.jsx          # Login + Register form
+    │   ├── DashboardPage.jsx      # Start interview + history list
+    │   └── InterviewRoom.jsx      # The live interview UI
+    ├── components/
+    │   ├── AIAvatar.jsx           # Animated AI avatar
+    │   ├── VideoPanel.jsx         # User's webcam feed
+    │   ├── Controls.jsx           # Mic, camera, transcript toggles, end call
+    │   └── TranscriptPanel.jsx    # Live transcript sidebar
+    ├── hooks/
+    │   ├── useSocket.js           # Socket.IO connection + event emitters
+    │   └── useSpeech.js           # TTS (AI speaks) + STT (user's mic)
+    └── store/
+        ├── store.js               # Redux store config
+        └── slices/
+            ├── authSlice.js       # login, register, fetchMe, logout
+            ├── interviewSlice.js  # start, end, fetchAll, transcript state
+            └── uiSlice.js         # mic, camera, transcript, speaking flags
+```
+
+---
+
+## User Flow — Start to End
+
+### Phase 1: Landing Page (`/`)
+
+[LandingPage.jsx](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/pages/LandingPage.jsx) — a marketing page explaining ARIA's features. The "Get Started" button routes to `/login` (or `/dashboard` if already authenticated).
+
+### Phase 2: Authentication (`/login`)
+
+[LoginPage.jsx](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/pages/LoginPage.jsx) — a tabbed form for **Sign In** or **Register**.
+
+**What happens under the hood:**
+
+1. User submits the form → dispatches `loginUser` or `registerUser` (async thunks in [authSlice.js](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/store/slices/authSlice.js))
+2. Frontend sends `POST /api/auth/login` (or `/register`) → hits [authController.js](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/controllers/authController.js)
+3. Backend validates credentials, hashes password on register (via `pre('save')` hook in [User.js](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/models/User.js)), generates a **JWT** (7-day expiry)
+4. Token is saved to `localStorage` (`aria_token`) and Redux state
+5. On success → navigate to `/dashboard`
+
+**Session persistence:** On app boot, [App.jsx](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/App.jsx) checks for a stored token and dispatches `fetchMe()` → `GET /api/auth/me` (protected by [authMiddleware.js](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/middleware/authMiddleware.js)) to restore the session.
+
+### Phase 3: Dashboard (`/dashboard`)
+
+[DashboardPage.jsx](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/pages/DashboardPage.jsx) — protected route (requires auth).
+
+1. On mount, dispatches `fetchInterviews()` → `GET /api/interviews` → returns past interviews sorted by date (without transcripts for performance)
+2. User types a **job role** (e.g. "Backend Developer") and clicks "Start Interview"
+3. Dispatches [startInterview(role)](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/controllers/interviewController.js#4-22) → `POST /api/interviews/start` → [interviewController.js](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/controllers/interviewController.js) creates a new [Interview](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/controllers/interviewController.js#23-48) document in MongoDB with `status: 'in-progress'` and empty `transcript`
+4. Returns the interview `_id` → frontend navigates to `/interview/:id`
+
+### Phase 4: The Interview Room (`/interview/:id`) — THE CORE
+
+[InterviewRoom.jsx](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/pages/InterviewRoom.jsx) — this is where everything happens.
+
+#### Step-by-step on mount:
+
+```mermaid
+sequenceDiagram
+    participant User
+    participant Room as InterviewRoom
+    participant Socket as useSocket
+    participant Server as Backend (Socket.IO)
+    participant AI as Groq AI (Llama 3.3)
+    participant Speech as useSpeech (Browser APIs)
+
+    Room->>Socket: setupListeners(callback)
+    Note over Socket: Creates WebSocket connection via io()
+    Socket->>Server: TCP handshake + WS upgrade
+    Server-->>Socket: connection established
+
+    Room->>Socket: joinInterview(id)
+    Socket->>Server: emit('join-interview', {interviewId})
+    Server-->>Server: socket.join(interviewId)
+
+    Room->>Socket: requestGreeting(id) (after 1s delay)
+    Socket->>Server: emit('request-greeting', {interviewId})
+    Server->>AI: generateResponse(role, [])
+    AI-->>Server: "Hello! I'm ARIA..."
+    Server->>Server: Save AI message to transcript in MongoDB
+    Server-->>Socket: emit('ai-response', {text})
+
+    Socket->>Room: onAiResponse callback fires
+    Room->>Speech: speak(text, onEnd)
+    Speech->>User: 🔊 AI voice plays via SpeechSynthesis
+
+    Speech-->>Room: onEnd fires (AI done speaking)
+    Room->>Speech: startListening(onResult)
+    Speech->>User: 🎙️ Browser microphone activated
+
+    User->>Speech: speaks answer
+    Note over Speech: 4s silence detected → sendTranscript()
+    Speech-->>Room: onResult(userText)
+    Room->>Socket: sendUserMessage(id, userText)
+    Socket->>Server: emit('user-message', {interviewId, text})
+
+    Server->>Server: Save user message to transcript
+    Server-->>Socket: emit('ai-thinking', {status: true})
+    Server->>AI: generateResponse(role, transcript)
+    AI-->>Server: next question
+    Server->>Server: Save AI message to transcript
+    Server-->>Socket: emit('ai-thinking', {status: false})
+    Server-->>Socket: emit('ai-response', {text})
+
+    Note over Room: Loop repeats for each Q&A
+```
+
+#### The conversation loop explained:
+
+1. **WebSocket connects** — [useSocket.js](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/hooks/useSocket.js)'s `getSocket()` creates a singleton Socket.IO connection to `http://<host>:5000` using WebSocket transport
+2. **Listeners registered** — listens for `ai-thinking`, `ai-response`, and [error](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/hooks/useSpeech.js#57-61) events
+3. **Join room** — emits `join-interview` so the server groups the socket into a room by interview ID
+4. **AI greeting** — after a 1s delay, emits `request-greeting` → server calls [generateResponse(role, [])](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/services/aiService.js#48-100) via Groq → sends back the first AI message
+5. **AI speaks** — [useSpeech.js](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/hooks/useSpeech.js) uses the browser's `SpeechSynthesis` API (TTS) with a preferred female English voice
+6. **User listens + responds** — after AI finishes speaking ([onend](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/hooks/useSpeech.js#53-57)), the browser's `SpeechRecognition` API (STT) activates in continuous mode
+7. **Silence detection** — if the user stops talking for **4 seconds**, the transcript is finalized and sent via `user-message` socket event
+8. **Server processes** — saves user message to MongoDB, calls Groq AI with full transcript history, saves AI response, emits back `ai-response`
+9. **Repeat** — cycle continues for ~8-10 questions
+
+#### How the AI generates questions:
+
+[aiService.js](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/services/aiService.js)'s [generateResponse()](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/services/aiService.js#48-100) sends a detailed prompt to **Llama 3.3 70B** (via Groq) that includes:
+- The full conversation transcript so far
+- The current question number
+- A structured interview plan (intro → experience → technical → scenario → behavioral → deep-dive)
+- Rules: one question at a time, no repeats, brief acknowledgement, under 3 sentences
+
+There's also a [withRetry()](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/services/aiService.js#5-27) wrapper for rate-limit (429) handling, and **fallback questions** if the AI is unavailable.
+
+### Phase 5: Ending the Interview
+
+1. User clicks "End Call" → [handleEndInterview()](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/frontend/src/pages/InterviewRoom.jsx#83-92) runs
+2. Stops TTS + STT, clears the timer
+3. Dispatches [endInterview({ sessionId, duration })](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/controllers/interviewController.js#23-48) → `POST /api/interviews/:id/end`
+4. Backend's [interviewController.js](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/controllers/interviewController.js) calls [generateFeedback(role, transcript)](file:///c:/Users/Aniket/OneDrive/Desktop/AI-Interviewer/backend/services/aiService.js#101-145) → sends the full transcript to Groq AI
+5. AI returns structured JSON: `{ score, summary, strengths, improvements, feedback }`
+6. Backend saves evaluation to MongoDB, marks interview as `completed`
+7. Frontend receives the response → Redux updates → **Results overlay** appears with score, strengths, areas for improvement
+
+### Phase 6: Back to Dashboard
+
+User clicks "Back to Dashboard" → Redux state resets → navigates to `/dashboard` where the new interview now appears in the history list with its score.
+
+---
+
+## Key Design Decisions
+
+| Decision | Why |
+|----------|-----|
+| **WebSocket for interview** | Real-time, bidirectional — AI typing indicators, instant responses. HTTP polling would add latency and complexity |
+| **REST for CRUD** | Auth, starting/ending interviews, fetching history → standard request-response, no need for persistent connection |
+| **Singleton socket** | Module-level `let socket = null` ensures only one connection per session, prevents duplicate listeners |
+| **Browser Speech APIs** | Zero external dependencies for TTS/STT — `SpeechSynthesis` for AI voice, `SpeechRecognition` for user mic |
+| **4s silence threshold** | Balances between "user is thinking" and "user is done" — avoids cutting off mid-thought |
+| **Groq + Llama 3.3** | Fast inference (Groq's custom hardware), high-quality open model, generous free tier |
+| **Fallback questions** | If AI API fails, the interview continues with pre-written questions — no dead air |
+| **JWT + localStorage** | Simple auth for a portfolio project. Token persists across tabs/refreshes |
+
+---
+
+## Communication Protocols Summary
+
+| What | Protocol | Why |
+|------|----------|-----|
+| Login / Register | `HTTP POST` | One-time request → response |
+| Start interview | `HTTP POST` | Creates DB record, returns ID |
+| Join room + conversation | `WebSocket` | Persistent, real-time, bidirectional |
+| End interview + get feedback | `HTTP POST` | One-time evaluation request |
+| Fetch history | `HTTP GET` | Standard data retrieval |
+| AI voice output | Browser `SpeechSynthesis` | Client-side TTS, no server needed |
+| User voice input | Browser `SpeechRecognition` | Client-side STT, no server needed |
