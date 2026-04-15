@@ -28,8 +28,10 @@ const useSocket = () => {
     const getSocket = useCallback(() => {
         if (!socket) {
             // First call: create the WebSocket connection to the backend
-            const host = window.location.hostname;
-            socket = io(`http://${host}:5000`, { transports: ['websocket'] });
+            // In production: VITE_BACKEND_URL = your Render URL (e.g. https://ai-interviewer-api.onrender.com)
+            // In development: falls back to localhost:5000
+            const backendUrl = import.meta.env.VITE_BACKEND_URL || `http://${window.location.hostname}:5000`;
+            socket = io(backendUrl, { transports: ['websocket'] });
             // transports: ['websocket'] → skip HTTP long-polling, use WebSocket directly
         }
         socketRef.current = socket;
@@ -58,6 +60,23 @@ const useSocket = () => {
                 dispatch(setStatus('responding'));
                 // Call the callback from InterviewRoom → triggers speak() → then listen()
                 if (onAiResponse) onAiResponse(text);
+                /*
+                handleAiResponseRef.current = (text) => {
+                        setQuestionCount((c) => c + 1);
+                        speak(text, () => {
+                            // This callback runs AFTER the AI finishes speaking
+                            if (isMicOnRef.current) {
+                                dispatch(setStatus('listening'));
+                                startListening((userText) => {
+                                    // This callback runs AFTER the user finishes speaking (4s silence)
+                                    // userText = the user's spoken words (from browser's SpeechRecognition)
+                                    dispatch(addMessage({ speaker: 'user', text: userText, timestamp: new Date().toISOString() }));
+                                    sendUserMessage(id, userText);
+                                });
+                            }
+                        });
+                    };
+                */
             });
 
             // Server sends an error

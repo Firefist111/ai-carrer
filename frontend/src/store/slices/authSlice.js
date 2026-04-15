@@ -46,7 +46,7 @@ export const fetchMe = createAsyncThunk('auth/me', async (_, { rejectWithValue }
     } catch (err) {
         return rejectWithValue(err.response?.data?.message || 'Session expired');
     }
-});
+}); 
 
 // ─── Auth Slice ──────────────────────────────────────────────
 const authSlice = createSlice({

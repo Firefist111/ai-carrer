@@ -73,6 +73,7 @@ const InterviewRoom = () => {
     // 2. Speak the AI's text out loud (TTS)
     // 3. When speaking finishes → turn on the mic (STT)
     // 4. When user finishes speaking → send their answer to server
+    //Hey, when the AI sends a message, go look in that box and follow whatever instructions are inside.
     handleAiResponseRef.current = (text) => {
         setQuestionCount((c) => c + 1);
         speak(text, () => {

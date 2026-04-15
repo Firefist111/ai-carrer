@@ -11,6 +11,7 @@ const DashboardPage = () => {
     const { user } = useSelector((s) => s.auth);
     const { history, loading } = useSelector((s) => s.interview);
 
+    // fetchs all the interviews of the user and stores it in the history
     useEffect(() => {
         dispatch(fetchInterviews());
     }, [dispatch]);

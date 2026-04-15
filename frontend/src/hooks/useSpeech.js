@@ -146,7 +146,7 @@ const useSpeech = () => {
             isSentRef.current = false;
             // Clear any previous speech text
             resetTranscript();
-
++
             // Update UI to show the user is speaking
             dispatch(setUserSpeaking(true));
             dispatch(setStatus('listening'));
